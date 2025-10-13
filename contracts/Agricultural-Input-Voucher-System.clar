@@ -8,6 +8,11 @@
 (define-constant ERR-ALREADY-REGISTERED (err u106))
 (define-constant ERR-INVALID-AMOUNT (err u107))
 
+(define-constant ERR-TRANSFER-NOT-ALLOWED (err u108))
+(define-constant ERR-TRANSFER-LIMIT-REACHED (err u109))
+(define-constant ERR-CANNOT-TRANSFER-TO-SELF (err u110))
+(define-constant MAX-TRANSFERS-PER-VOUCHER u3)
+
 (define-map registered-ngos principal bool)
 (define-map ngo-balances principal uint)
 
@@ -174,5 +179,74 @@
         )
       )
     "not-found"
+  )
+)
+
+
+(define-map voucher-transfer-count 
+  { voucher-id: uint } 
+  uint
+)
+
+(define-map transfer-history
+  { voucher-id: uint, transfer-index: uint }
+  {
+    from: principal,
+    to: principal,
+    transferred-at: uint
+  }
+)
+
+(define-public (transfer-voucher (voucher-id uint) (new-beneficiary principal))
+  (let (
+    (voucher (unwrap! (map-get? vouchers { voucher-id: voucher-id }) ERR-VOUCHER-NOT-FOUND))
+    (current-block stacks-block-height)
+    (transfer-count (default-to u0 (map-get? voucher-transfer-count { voucher-id: voucher-id })))
+    (current-beneficiary (unwrap! (get beneficiary voucher) ERR-NOT-AUTHORIZED))
+  )
+    (asserts! (is-eq tx-sender current-beneficiary) ERR-NOT-AUTHORIZED)
+    (asserts! (not (is-eq tx-sender new-beneficiary)) ERR-CANNOT-TRANSFER-TO-SELF)
+    (asserts! (not (get redeemed voucher)) ERR-VOUCHER-ALREADY-REDEEMED)
+    (asserts! (< current-block (get expires-at voucher)) ERR-VOUCHER-EXPIRED)
+    (asserts! (< transfer-count MAX-TRANSFERS-PER-VOUCHER) ERR-TRANSFER-LIMIT-REACHED)
+    
+    (map-set vouchers { voucher-id: voucher-id }
+      (merge voucher { beneficiary: (some new-beneficiary) })
+    )
+    
+    (map-set transfer-history
+      { voucher-id: voucher-id, transfer-index: transfer-count }
+      {
+        from: tx-sender,
+        to: new-beneficiary,
+        transferred-at: current-block
+      }
+    )
+    
+    (map-set voucher-transfer-count { voucher-id: voucher-id } (+ transfer-count u1))
+    (ok true)
+  )
+)
+
+(define-read-only (get-transfer-count (voucher-id uint))
+  (default-to u0 (map-get? voucher-transfer-count { voucher-id: voucher-id }))
+)
+
+(define-read-only (get-transfer-record (voucher-id uint) (transfer-index uint))
+  (map-get? transfer-history { voucher-id: voucher-id, transfer-index: transfer-index })
+)
+
+(define-read-only (can-transfer-voucher (voucher-id uint))
+  (match (map-get? vouchers { voucher-id: voucher-id })
+    voucher 
+      (let ((transfer-count (default-to u0 (map-get? voucher-transfer-count { voucher-id: voucher-id }))))
+        (and
+          (not (get redeemed voucher))
+          (< stacks-block-height (get expires-at voucher))
+          (is-some (get beneficiary voucher))
+          (< transfer-count MAX-TRANSFERS-PER-VOUCHER)
+        )
+      )
+    false
   )
 )
