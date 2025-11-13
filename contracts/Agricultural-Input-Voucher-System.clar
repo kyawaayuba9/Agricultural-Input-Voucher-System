@@ -13,6 +13,10 @@
 (define-constant ERR-CANNOT-TRANSFER-TO-SELF (err u110))
 (define-constant MAX-TRANSFERS-PER-VOUCHER u3)
 
+(define-constant ERR-BATCH-TOO-LARGE (err u111))
+(define-constant ERR-EMPTY-BATCH (err u112))
+(define-constant MAX-BATCH-SIZE u10)
+
 (define-map registered-ngos principal bool)
 (define-map ngo-balances principal uint)
 
@@ -249,4 +253,64 @@
       )
     false
   )
+)
+
+(define-map batch-redemptions
+  { beneficiary: principal, batch-id: uint }
+  {
+    voucher-ids: (list 10 uint),
+    total-amount: uint,
+    redeemed-at: uint,
+    voucher-count: uint
+  }
+)
+
+(define-data-var batch-nonce uint u0)
+
+(define-public (batch-redeem-vouchers (voucher-ids (list 10 uint)))
+  (let (
+    (current-block stacks-block-height)
+    (batch-id (+ (var-get batch-nonce) u1))
+    (list-length (len voucher-ids))
+  )
+    (asserts! (> list-length u0) ERR-EMPTY-BATCH)
+    (asserts! (<= list-length MAX-BATCH-SIZE) ERR-BATCH-TOO-LARGE)
+    
+    (let ((total-redeemed (fold process-single-redemption voucher-ids (ok u0))))
+      (match total-redeemed
+        total-amount (begin
+          (map-set batch-redemptions
+            { beneficiary: tx-sender, batch-id: batch-id }
+            {
+              voucher-ids: voucher-ids,
+              total-amount: total-amount,
+              redeemed-at: current-block,
+              voucher-count: list-length
+            }
+          )
+          (var-set batch-nonce batch-id)
+          (ok { batch-id: batch-id, total-amount: total-amount, count: list-length })
+        )
+        error-val (err error-val)
+      )
+    )
+  )
+)
+
+(define-private (process-single-redemption (voucher-id uint) (acc-result (response uint uint)))
+  (match acc-result
+    accumulated-amount (match (redeem-voucher voucher-id)
+      redeemed-amount (ok (+ accumulated-amount redeemed-amount))
+      error-code (err error-code)
+    )
+    error-val (err error-val)
+  )
+)
+
+(define-read-only (get-batch-redemption (beneficiary principal) (batch-id uint))
+  (map-get? batch-redemptions { beneficiary: beneficiary, batch-id: batch-id })
+)
+
+(define-read-only (get-total-batches)
+  (var-get batch-nonce)
 )
